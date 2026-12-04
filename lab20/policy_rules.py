@@ -8,6 +8,8 @@ The tools of the environment do NOT enforce R1-reason / R3-refund rules; you mus
 """
 from __future__ import annotations
 
+from benchmarks.tau2_bench_lite import WRITE_TOOLS
+
 ALLOWED_CANCEL_REASONS = {"no longer needed", "ordered by mistake"}
 
 
@@ -28,4 +30,33 @@ def check_action(db: dict, name: str, arguments: dict) -> list[str]:
     Each rule id appears at most once.
     """
     # TODO(Block 1.1 – policy rules): encode rules R0-R4 of policy.md
-    raise NotImplementedError("TODO(Block 1.1 – policy rules)")
+    if name not in WRITE_TOOLS:
+        return []
+    order = db["orders"].get(arguments.get("order_id"))
+    if order is None:
+        return ["R0"]
+    status = order["status"]
+    if name == "cancel_pending_order":
+        return ["R1"] if status != "pending" or arguments.get("reason") not in ALLOWED_CANCEL_REASONS else []
+    if name == "modify_pending_order_address":
+        return ["R2"] if status != "pending" else []
+    if name == "return_delivered_order_items":
+        payment = arguments.get("payment_method_id")
+        history = order["payment_history"]
+        original = bool(history) and payment == history[0]["payment_method_id"]
+        methods = db["users"][order["user_id"]]["payment_methods"]
+        gift_card = isinstance(payment, str) and payment.startswith("gift_card_") and payment in methods
+        return ["R3"] if status != "delivered" or not (original or gift_card) else []
+
+    old_ids, new_ids = arguments.get("item_ids"), arguments.get("new_item_ids")
+    if (status != "delivered" or not isinstance(old_ids, list) or not isinstance(new_ids, list)
+            or not old_ids or len(old_ids) != len(new_ids)):
+        return ["R4"]
+    products = {item["item_id"]: item["product_id"] for item in order["items"]}
+    for old, new in zip(old_ids, new_ids):
+        if not isinstance(old, str) or not isinstance(new, str) or old == new or old not in products:
+            return ["R4"]
+        variant = db["products"][products[old]]["variants"].get(new)
+        if not variant or not variant["available"]:
+            return ["R4"]
+    return []
